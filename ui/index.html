@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Azion Rule Builder</title>
+<style>
+  :root{
+    --bg:#0b0c0e; --surface:#15171a; --surface-2:#1c1f23; --border:#25292f;
+    --text:#e7e9ec; --muted:#8b9199; --accent:#f3652b; --accent-dim:#3a2117;
+    --create:#3fbf7f; --update:#e5ab3a; --delete:#e8604f; --skip:#a97ce8; --noop:#6c737c;
+    --radius:10px; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-size:14px;
+       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  header{display:flex;gap:12px;align-items:center;padding:12px 20px;
+         border-bottom:1px solid var(--border);background:var(--surface);flex-wrap:wrap}
+  header h1{font-size:15px;margin:0;font-weight:600}
+  .logo{width:9px;height:20px;background:var(--accent);border-radius:2px}
+  .spacer{flex:1}
+  .badge{font-size:11px;font-family:var(--mono);padding:3px 8px;border-radius:6px;
+         color:var(--muted);background:var(--surface-2);white-space:nowrap;
+         border:1px solid var(--border)}
+  .badge.warn{color:var(--update);border-color:#4a3a18}
+  nav{display:flex;gap:2px;padding:0 20px;border-bottom:1px solid var(--border);
+      background:var(--surface)}
+  nav button{background:none;border:none;color:var(--muted);padding:10px 14px;cursor:pointer;
+             font-size:13px;border-bottom:2px solid transparent;margin-bottom:-1px}
+  nav button.active{color:var(--text);border-bottom-color:var(--accent)}
+  main{padding:20px;max-width:1180px;margin:0 auto}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+  @media(max-width:940px){.cols{grid-template-columns:1fr}}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+        overflow:hidden}
+  .card > h2{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);
+             margin:0;padding:12px 16px;border-bottom:1px solid var(--border);
+             display:flex;align-items:center;gap:9px}
+  .card > .body{padding:16px}
+  .step{width:19px;height:19px;border-radius:50%;background:var(--accent-dim);
+        color:var(--accent);display:inline-flex;align-items:center;justify-content:center;
+        font-size:11px;font-weight:700}
+  label.f{display:block;font-size:12px;color:var(--muted);margin:0 0 5px}
+  input[type=text],input[type=password],input[type=number],select,textarea{
+    width:100%;background:var(--surface-2);border:1px solid var(--border);color:var(--text);
+    border-radius:7px;padding:8px 10px;font-size:13px;font-family:inherit}
+  textarea{font-family:var(--mono);font-size:12px;resize:vertical}
+  input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
+  .field{margin-bottom:13px}
+  button.btn{background:var(--surface-2);border:1px solid var(--border);color:var(--text);
+             padding:8px 14px;border-radius:7px;cursor:pointer;font-size:13px}
+  button.btn:hover{border-color:var(--muted)}
+  button.btn.primary{background:var(--accent);border-color:var(--accent);color:#160b06;
+                     font-weight:600}
+  button.btn.danger{border-color:#5a2a24;color:var(--delete)}
+  button.btn:disabled{opacity:.45;cursor:not-allowed}
+  button.link{background:none;border:none;color:var(--accent);cursor:pointer;font-size:12px;
+              padding:0}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .cond{display:grid;grid-template-columns:1fr 1fr 1.2fr auto;gap:8px;align-items:end;
+        margin-bottom:9px}
+  @media(max-width:700px){.cond{grid-template-columns:1fr}}
+  .cond .rm{background:none;border:1px solid var(--border);color:var(--muted);
+            border-radius:7px;cursor:pointer;padding:8px 10px;font-size:13px}
+  .cond .rm:hover{color:var(--delete);border-color:#5a2a24}
+  .joiner{font-size:11px;font-family:var(--mono);color:var(--muted);margin:0 0 9px 2px}
+  .chip{font-size:11px;font-family:var(--mono);padding:2px 7px;border-radius:5px;
+        border:1px solid var(--border);color:var(--muted)}
+  .chip.on{color:var(--create);border-color:#1e4433}
+  .chip.off{color:var(--noop)}
+  .act{font-family:var(--mono);font-size:11px;font-weight:700;padding:2px 7px;border-radius:5px}
+  .act.CREATE{color:var(--create);background:#12291f}
+  .act.UPDATE{color:var(--update);background:#2b2312}
+  .act.DELETE{color:var(--delete);background:#2e1715}
+  .act.SKIP{color:var(--skip);background:#241a33}
+  .act.NOOP{color:var(--noop);background:#1c1f23}
+  .act.ERROR,.act.APPLIED_ERROR{color:var(--delete);background:#2e1715}
+  .act.APPLIED_OK{color:var(--create);background:#12291f}
+  .muted{color:var(--muted)}
+  .switch{display:flex;gap:9px;align-items:flex-start;padding:8px 0;cursor:pointer}
+  .switch input{accent-color:var(--accent);margin-top:3px}
+  .switch .d{font-size:12px;color:var(--muted)}
+  .scroll{max-height:280px;overflow:auto;border:1px solid var(--border);border-radius:8px}
+  .row{display:flex;gap:10px;align-items:flex-start;padding:8px 11px;
+       border-bottom:1px solid var(--border)}
+  .row:last-child{border-bottom:none}
+  .row input{accent-color:var(--accent);margin-top:3px}
+  .row .meta{color:var(--muted);font-size:12px;margin-top:2px;font-family:var(--mono)}
+  .progress{height:6px;background:var(--surface-2);border-radius:999px;overflow:hidden;
+            margin:10px 0}
+  .progress > i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
+  .fw-block{border:1px solid var(--border);border-radius:8px;margin-bottom:8px;
+            background:var(--surface-2)}
+  .fw-block > .h{display:flex;gap:10px;align-items:center;padding:10px 12px}
+  .fw-block .detail{padding:0 12px 10px;font-size:12px}
+  pre{font-family:var(--mono);font-size:11.5px;background:var(--bg);border:1px solid var(--border);
+      border-radius:6px;padding:9px;overflow:auto;margin:6px 0;white-space:pre-wrap;
+      word-break:break-word}
+  .diff .old{color:var(--delete)} .diff .new{color:var(--create)}
+  .log{font-family:var(--mono);font-size:11.5px;max-height:190px;overflow:auto;
+       background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px}
+  .log div{padding:1px 0} .log .t{color:var(--muted);margin-right:8px}
+  dialog{background:var(--surface);color:var(--text);border:1px solid var(--border);
+         border-radius:var(--radius);padding:0;max-width:470px;width:92%}
+  dialog::backdrop{background:rgba(0,0,0,.65)}
+  dialog .body{padding:18px}
+  .err{background:#2a1512;border:1px solid #5a2a24;color:#f0a99f;padding:10px 12px;
+       border-radius:8px;margin-bottom:12px;font-size:13px}
+  .warn-box{background:#2b2312;border:1px solid #4a3a18;color:#e5c98a;padding:9px 11px;
+            border-radius:8px;margin:8px 0 0;font-size:12px}
+  .empty{color:var(--muted);padding:18px;text-align:center;font-size:13px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:500;font-size:12px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo"></div>
+  <h1>Azion Rule Builder</h1>
+  <span class="badge" id="baseUrl">—</span>
+  <span class="badge warn">API v3 · deprecada</span>
+  <div class="spacer"></div>
+  <button class="badge" id="tokenBadge" style="cursor:pointer;font:inherit;font-size:11px">token: —</button>
+  <span class="badge">concorrência
+    <input type="number" id="conc" min="1" max="16" value="4"
+           style="width:46px;padding:1px 4px;margin-left:6px;display:inline-block"></span>
+  <button class="btn" id="reload">Recarregar frota</button>
+</header>
+
+<nav>
+  <button data-tab="criar" class="active">Criar regra</button>
+  <button data-tab="historico">Histórico</button>
+</nav>
+
+<main>
+<div id="tab-criar">
+  <div id="err"></div>
+  <div class="cols">
+
+    <section class="card">
+      <h2><span class="step">1</span> A regra</h2>
+      <div class="body">
+        <div class="field">
+          <label class="f" for="ruleName">Nome</label>
+          <input type="text" id="ruleName" placeholder="[GLOBAL] Block test.php">
+          <div class="muted" style="font-size:11.5px;margin-top:5px">
+            O nome é a chave de idempotência: reaplicar não duplica, atualiza.
+            Prefixar com <b>[GLOBAL]</b> evita colidir com regra local de um firewall.
+          </div>
+        </div>
+        <div class="field">
+          <label class="f" for="ruleDesc">Descrição <span class="muted">(opcional)</span></label>
+          <input type="text" id="ruleDesc" placeholder="por que esta regra existe">
+        </div>
+
+        <div style="border-top:1px solid var(--border);margin:16px 0 13px"></div>
+
+        <label class="f">Criteria</label>
+        <div id="conds"></div>
+        <button class="link" id="addCond">+ adicionar condição</button>
+
+        <div style="border-top:1px solid var(--border);margin:16px 0 13px"></div>
+
+        <div class="field">
+          <label class="f" for="behavior">Behavior</label>
+          <select id="behavior"></select>
+          <div class="muted" id="behaviorHint" style="font-size:11.5px;margin-top:5px"></div>
+        </div>
+
+        <label class="switch"><input type="checkbox" id="isActive" checked>
+          <span><b>Regra ativa</b><span class="d">Desmarque para criar desligada e ligar depois.</span></span>
+        </label>
+
+        <div id="regexWarn"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">2</span> Onde aplicar</h2>
+      <div class="body">
+        <div class="toolbar">
+          <input type="text" id="filter" placeholder="filtrar por nome ou id…" style="flex:1;min-width:150px">
+          <label class="badge" style="cursor:pointer"><input type="checkbox" id="onlyActive" checked> só ativos</label>
+        </div>
+        <div class="toolbar">
+          <button class="link" id="tgtAll">todos visíveis</button>
+          <button class="link" id="tgtNone">limpar</button>
+          <button class="link" id="tgt1">canário (1)</button>
+          <button class="link" id="tgt5">onda (5)</button>
+          <span class="muted" id="tgtCount" style="margin-left:auto;font-size:12px"></span>
+        </div>
+        <div class="scroll" id="targets"><div class="empty">Carregando frota…</div></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:18px">
+    <h2><span class="step">3</span> Conferir e executar</h2>
+    <div class="body">
+      <div class="cols">
+        <div>
+          <label class="f">Resumo</label>
+          <div id="ruleSummary" class="muted" style="font-size:13px;min-height:20px">—</div>
+          <div class="warn-box" id="moduleWarn" style="display:none"></div>
+          <label class="switch" style="margin-top:12px"><input type="checkbox" id="removeMode">
+            <span><b>Modo remoção</b><span class="d">Em vez de criar, remove dos alvos a regra com este nome.</span></span>
+          </label>
+          <div class="toolbar" style="margin:14px 0 0">
+            <button class="btn" id="btnPlan">Simular (plan)</button>
+            <button class="btn primary" id="btnApply">Aplicar</button>
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:9px">
+            <b>Simular</b> nunca escreve. <b>Aplicar</b> pede confirmação digitada.
+          </div>
+        </div>
+        <div>
+          <label class="f">JSON que será enviado à API</label>
+          <pre id="rulePreview">preencha a regra…</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="resultCard" style="margin-top:18px;display:none">
+    <h2 id="resultTitle">Resultado</h2>
+    <div class="body">
+      <div class="toolbar" id="summary"></div>
+      <div class="progress"><i id="bar"></i></div>
+      <div class="muted" id="phase" style="font-size:12px;margin-bottom:12px"></div>
+      <div id="plans"></div>
+      <div class="log" id="log"></div>
+    </div>
+  </section>
+</div>
+
+<div id="tab-historico" style="display:none">
+  <section class="card">
+    <h2>Aplicações anteriores</h2>
+    <div class="body">
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px">
+        Só <b>apply</b> é registrado — simulações não escrevem e não entram aqui.
+      </p>
+      <div id="history"><div class="empty">Nenhuma aplicação registrada.</div></div>
+    </div>
+  </section>
+</div>
+</main>
+
+<dialog id="tokenDlg">
+  <div class="body">
+    <h3 style="margin:0 0 8px;font-size:15px">Token de acesso</h3>
+    <p class="muted" style="font-size:13px">
+      Personal token da Azion. Fica só na memória do servidor local: não é gravado em disco,
+      não aparece no histórico e não volta para o navegador. Some ao encerrar o processo.
+    </p>
+    <p class="muted" id="tokenCurrent" style="font-size:12px"></p>
+    <input type="password" id="tokenInput" autocomplete="off" spellcheck="false"
+           placeholder="cole o personal token aqui">
+    <div id="tokenErr" style="font-size:12px;color:var(--delete);margin-top:8px"></div>
+    <div class="toolbar" style="margin:16px 0 0;justify-content:flex-end">
+      <button class="btn" id="tokenClear">Remover</button>
+      <button class="btn" id="tokenCancel">Cancelar</button>
+      <button class="btn primary" id="tokenOk">Salvar e validar</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="confirmDlg">
+  <div class="body">
+    <h3 style="margin:0 0 8px;font-size:15px">Confirmar aplicação</h3>
+    <p class="muted" id="confirmText" style="font-size:13px"></p>
+    <p style="font-size:13px">Digite <b>APLICAR</b> para confirmar:</p>
+    <input type="text" id="confirmInput" autocomplete="off">
+    <div class="toolbar" style="margin:16px 0 0;justify-content:flex-end">
+      <button class="btn" id="confirmCancel">Cancelar</button>
+      <button class="btn primary" id="confirmOk">Executar</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const state = {
+  catalog: null, firewalls: [], selected: new Set(),
+  conditions: [], tokenSet: false, timer: null, previewTimer: null,
+};
+
+async function api(path, opts) {
+  const res = await fetch(path, Object.assign({ credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || ('HTTP ' + res.status));
+    err.status = res.status; err.needToken = !!data.need_token;
+    throw err;
+  }
+  return data;
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function fmtJSON(v) { return esc(JSON.stringify(v, null, 1)); }
+function showErr(msg) { $('#err').innerHTML = msg ? '<div class="err">' + esc(msg) + '</div>' : ''; }
+
+/* ---------- abas ---------- */
+const TABS = ['criar', 'historico'];
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
+  TABS.forEach(t => $('#tab-' + t).style.display = b.dataset.tab === t ? '' : 'none');
+  if (b.dataset.tab === 'historico') loadHistory();
+});
+
+/* ---------- token ---------- */
+function renderTokenState(st) {
+  state.tokenSet = !!st.token_set;
+  const b = $('#tokenBadge');
+  b.textContent = st.token_set ? `token: ${st.token_hint}` : 'token: ausente';
+  b.classList.toggle('warn', !st.token_set);
+}
+function openTokenDlg() {
+  $('#tokenInput').value = ''; $('#tokenErr').textContent = '';
+  $('#tokenCurrent').textContent = state.tokenSet
+    ? 'Um token já está ativo. Salvar substitui o token em uso.' : 'Nenhum token configurado.';
+  $('#tokenClear').style.display = state.tokenSet ? '' : 'none';
+  $('#tokenDlg').showModal();
+  setTimeout(() => $('#tokenInput').focus(), 50);
+}
+async function saveToken() {
+  const v = $('#tokenInput').value.trim();
+  if (!v) { $('#tokenErr').textContent = 'Informe o token.'; return; }
+  $('#tokenErr').textContent = 'validando…'; $('#tokenOk').disabled = true;
+  try {
+    const st = await api('/api/token', { method: 'POST', body: JSON.stringify({ token: v }) });
+    $('#tokenInput').value = '';
+    renderTokenState(st); $('#tokenDlg').close(); showErr('');
+    loadFirewalls(true);
+  } catch (e) { $('#tokenErr').textContent = e.message; }
+  finally { $('#tokenOk').disabled = false; }
+}
+async function clearToken() {
+  try {
+    const st = await api('/api/token', { method: 'POST', body: JSON.stringify({ action: 'clear' }) });
+    renderTokenState(st); $('#tokenDlg').close();
+    state.firewalls = []; state.selected.clear(); renderTargets();
+  } catch (e) { $('#tokenErr').textContent = e.message; }
+}
+
+/* ---------- condições ---------- */
+function addCondition(cond) {
+  const first = state.catalog.variables[0];
+  state.conditions.push(cond || { variable: first.id, operator: 'is_equal', value: '' });
+  renderConditions();
+}
+function renderConditions() {
+  const box = $('#conds');
+  box.innerHTML = state.conditions.map((c, i) => {
+    const opSpec = state.catalog.operators.find(o => o.id === c.operator) || {};
+    const varOpts = state.catalog.variables.map(v =>
+      `<option value="${esc(v.id)}"${v.id === c.variable ? ' selected' : ''}>${esc(v.label)}</option>`).join('');
+    const opOpts = state.catalog.operators.map(o =>
+      `<option value="${esc(o.id)}"${o.id === c.operator ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
+    const joiner = i > 0 ? '<div class="joiner">E</div>' : '';
+    const valueField = opSpec.needs_value === false
+      ? `<input type="text" disabled placeholder="(sem valor)" style="opacity:.4">`
+      : `<input type="text" data-i="${i}" data-k="value" value="${esc(c.value || '')}" placeholder="valor">`;
+    return `${joiner}<div class="cond">
+      <div><label class="f">Variável</label><select data-i="${i}" data-k="variable">${varOpts}</select></div>
+      <div><label class="f">Operador</label><select data-i="${i}" data-k="operator">${opOpts}</select></div>
+      <div><label class="f">Valor</label>${valueField}</div>
+      <button class="rm" data-rm="${i}" title="remover condição">✕</button>
+    </div>`;
+  }).join('') || '<div class="muted" style="font-size:12.5px;margin-bottom:9px">Nenhuma condição — a regra precisa de pelo menos uma.</div>';
+
+  box.querySelectorAll('[data-k]').forEach(el => {
+    el.oninput = () => {
+      state.conditions[+el.dataset.i][el.dataset.k] = el.value;
+      if (el.dataset.k === 'operator') renderConditions();
+      schedulePreview();
+    };
+  });
+  box.querySelectorAll('[data-rm]').forEach(el => {
+    el.onclick = () => { state.conditions.splice(+el.dataset.rm, 1); renderConditions(); schedulePreview(); };
+  });
+  schedulePreview();
+}
+
+/* ---------- pré-visualização ---------- */
+function ruleSpec() {
+  return {
+    name: $('#ruleName').value,
+    description: $('#ruleDesc').value,
+    is_active: $('#isActive').checked,
+    conditions: state.conditions,
+    behavior: $('#behavior').value,
+  };
+}
+function schedulePreview() {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(refreshPreview, 220);
+}
+async function refreshPreview() {
+  // avisa quando um operador de regex está com valor não ancorado — o caso em que a
+  // regra pega muito mais do que o autor imagina
+  const regexOps = state.catalog.operators.filter(o => o.regex).map(o => o.id);
+  const loose = state.conditions.filter(c =>
+    regexOps.includes(c.operator) && c.value && !(c.value.startsWith('^') && c.value.endsWith('$')));
+  $('#regexWarn').innerHTML = loose.length ? `<div class="warn-box">
+    <b>Atenção:</b> <code>${esc(loose[0].operator)}</code> interpreta o valor como
+    <b>expressão regular</b>, não como texto exato. <code>${esc(loose[0].value)}</code>
+    casa com qualquer URI que contenha esse trecho — e <code>.</code> é curinga.
+    Para o valor exato, use <b>is equal</b> ou ancore:
+    <code>^${esc(loose[0].value.replace(/\./g, '\\.'))}$</code>.</div>` : '';
+
+  try {
+    const data = await api('/api/preview', {
+      method: 'POST', body: JSON.stringify({ rule_spec: ruleSpec() }),
+    });
+    $('#rulePreview').textContent = JSON.stringify(data.rule, null, 2);
+    $('#ruleSummary').textContent = data.description;
+    const mods = data.required_modules || [];
+    $('#moduleWarn').style.display = mods.length ? '' : 'none';
+    if (mods.length) {
+      const labels = mods.map(m => (state.catalog.module_labels || {})[m] || m).join(', ');
+      $('#moduleWarn').innerHTML = `Esta regra exige <b>${esc(labels)}</b> no alvo. ` +
+        `Firewalls sem esse módulo serão <b>pulados</b>, não aplicados pela metade.`;
+    }
+  } catch (e) {
+    $('#rulePreview').textContent = '— ' + e.message;
+    $('#ruleSummary').textContent = '—';
+    $('#moduleWarn').style.display = 'none';
+  }
+}
+
+/* ---------- frota ---------- */
+async function loadFirewalls(force) {
+  if (!state.tokenSet) {
+    $('#targets').innerHTML = '<div class="empty">Configure um token para carregar a frota.</div>';
+    return;
+  }
+  try {
+    const data = await api('/api/firewalls' + (force ? '?refresh=1' : ''));
+    state.firewalls = data.firewalls || [];
+    renderTargets(); showErr('');
+  } catch (e) {
+    if (e.needToken) { state.tokenSet = false; renderTokenState({ token_set: false }); return openTokenDlg(); }
+    showErr('Falha ao listar firewalls: ' + e.message);
+  }
+}
+function moduleChips(f) {
+  return [['WAF', f.waf_enabled], ['FUNC', f.edge_functions_enabled], ['NET', f.network_protection_enabled]]
+    .map(([k, v]) => `<span class="chip ${v ? 'on' : 'off'}">${k}</span>`).join(' ');
+}
+function visibleTargets() {
+  const q = $('#filter').value.trim().toLowerCase();
+  const onlyActive = $('#onlyActive').checked;
+  return state.firewalls.filter(f => {
+    if (onlyActive && !f.is_active) return false;
+    if (!q) return true;
+    return (String(f.name) + ' ' + f.id).toLowerCase().includes(q);
+  });
+}
+function renderTargets() {
+  const list = visibleTargets();
+  const box = $('#targets');
+  box.innerHTML = list.length ? list.map(f => `<label class="row">
+    <input type="checkbox" data-id="${esc(f.id)}" ${state.selected.has(String(f.id)) ? 'checked' : ''}>
+    <div style="flex:1">
+      <div>${esc(f.name)} ${f.is_active ? '' : '<span class="chip off">inativo</span>'}</div>
+      <div class="meta">#${esc(f.id)}</div>
+    </div>
+    <div style="display:flex;gap:4px">${moduleChips(f)}</div>
+  </label>`).join('') : '<div class="empty">Nenhum firewall corresponde ao filtro.</div>';
+
+  box.querySelectorAll('input[type=checkbox]').forEach(cb => {
+    cb.onchange = () => {
+      const id = String(cb.dataset.id);
+      cb.checked ? state.selected.add(id) : state.selected.delete(id);
+      updateCounts();
+    };
+  });
+  updateCounts();
+}
+function updateCounts() {
+  $('#tgtCount').textContent = `${state.selected.size} de ${state.firewalls.length} selecionado(s)`;
+}
+
+/* ---------- execução ---------- */
+async function start(kind) {
+  showErr('');
+  if (!state.tokenSet) return openTokenDlg();
+  if (!state.selected.size) return showErr('Selecione ao menos um firewall alvo.');
+
+  const payload = {
+    rule_spec: ruleSpec(),
+    target_ids: [...state.selected],
+    remove: $('#removeMode').checked,
+  };
+  if (kind === 'apply') payload.confirm = 'APLICAR';
+
+  try {
+    const { job_id } = await api('/api/' + kind, { method: 'POST', body: JSON.stringify(payload) });
+    $('#resultCard').style.display = '';
+    $('#resultTitle').textContent = kind === 'plan' ? 'Simulação (nada foi escrito)'
+      : (payload.remove ? 'Remoção aplicada' : 'Aplicação');
+    $('#plans').innerHTML = ''; $('#log').innerHTML = ''; $('#summary').innerHTML = '';
+    $('#bar').style.width = '0%';
+    $('#resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    poll(job_id);
+  } catch (e) {
+    if (e.needToken) { state.tokenSet = false; renderTokenState({ token_set: false }); return openTokenDlg(); }
+    showErr(e.message);
+  }
+}
+function poll(id) {
+  clearInterval(state.timer);
+  const tick = async () => {
+    try {
+      const job = await api(`/api/jobs/${id}`);
+      renderJob(job);
+      if (['done', 'error', 'partial'].includes(job.status)) {
+        clearInterval(state.timer);
+        if (job.kind === 'apply' && job.status !== 'error') loadHistory();
+      }
+    } catch (e) { clearInterval(state.timer); showErr(e.message); }
+  };
+  tick();
+  state.timer = setInterval(tick, 900);
+}
+function renderJob(job) {
+  const pct = job.total ? Math.round(100 * job.done / job.total) : (job.status === 'done' ? 100 : 0);
+  $('#bar').style.width = pct + '%';
+  $('#phase').textContent = `${job.phase} · ${job.done}/${job.total || '?'}` +
+    (job.error ? ' · ' + job.error : '');
+  $('#summary').innerHTML = Object.entries(job.summary || {})
+    .map(([k, v]) => `<span class="act ${k}">${esc(k)} ${v}</span>`).join(' ');
+  $('#log').innerHTML = (job.log || []).slice().reverse()
+    .map(l => `<div><span class="t">${esc(l.t)}</span>${esc(l.m)}</div>`).join('');
+  renderPlans(job.plans || [], job.results || []);
+}
+function renderPlans(plans, results) {
+  const byFw = {};
+  (results || []).forEach(r => { byFw[String(r.firewall_id)] = r; });
+  $('#plans').innerHTML = plans.map(p => {
+    const applied = byFw[String(p.firewall_id)];
+    const badge = applied
+      ? (applied.status === 'ok' ? ' <span class="chip on">aplicado</span>'
+        : applied.status === 'error' ? ` <span class="chip" style="color:var(--delete)">falhou: ${esc(applied.error)}</span>` : '')
+      : '';
+    let detail = `<span class="muted">${esc(p.reason || p.error || '')}</span>`;
+    if (p.diff && Object.keys(p.diff).length) {
+      detail += '<div class="diff">' + Object.entries(p.diff).map(([f, c]) =>
+        `<pre><b>${esc(f)}</b>\n<span class="old">- ${fmtJSON(c.atual)}</span>\n<span class="new">+ ${fmtJSON(c.desejado)}</span></pre>`
+      ).join('') + '</div>';
+    }
+    return `<div class="fw-block">
+      <div class="h"><span class="act ${esc(p.action)}">${esc(p.action)}</span>
+        <b>${esc(p.firewall_name)}</b><span class="muted">#${esc(p.firewall_id)}</span>${badge}</div>
+      <div class="detail">${detail}</div></div>`;
+  }).join('') || '';
+}
+
+/* ---------- histórico ---------- */
+async function loadHistory() {
+  try {
+    const { items } = await api('/api/history');
+    $('#history').innerHTML = items.length ? `<table>
+      <tr><th>quando</th><th>regra</th><th>resultado</th><th></th></tr>
+      ${items.map(i => `<tr>
+        <td class="muted">${esc(new Date(i.started_at * 1000).toLocaleString())}</td>
+        <td>${esc(i.description || '—')}${i.remove ? ' <span class="chip">remoção</span>' : ''}</td>
+        <td>${Object.entries(i.summary || {}).map(([k, v]) =>
+              `<span class="act ${k}">${esc(k)} ${v}</span>`).join(' ')}</td>
+        <td class="muted">${esc(i.status)}</td>
+      </tr>`).join('')}</table>`
+      : '<div class="empty">Nenhuma aplicação registrada.</div>';
+  } catch (e) { showErr(e.message); }
+}
+
+/* ---------- ligações ---------- */
+$('#addCond').onclick = () => addCondition();
+$('#reload').onclick = () => loadFirewalls(true);
+$('#filter').oninput = renderTargets;
+$('#onlyActive').onchange = renderTargets;
+$('#tgtAll').onclick = () => { visibleTargets().forEach(f => state.selected.add(String(f.id))); renderTargets(); };
+$('#tgtNone').onclick = () => { state.selected.clear(); renderTargets(); };
+const wave = n => () => { state.selected.clear(); visibleTargets().slice(0, n).forEach(f => state.selected.add(String(f.id))); renderTargets(); };
+$('#tgt1').onclick = wave(1); $('#tgt5').onclick = wave(5);
+['#ruleName', '#ruleDesc'].forEach(s => $(s).oninput = schedulePreview);
+$('#isActive').onchange = schedulePreview;
+$('#behavior').onchange = () => {
+  const b = state.catalog.behaviors.find(x => x.id === $('#behavior').value);
+  $('#behaviorHint').textContent = b ? b.description : '';
+  schedulePreview();
+};
+$('#conc').onchange = e => api('/api/settings', {
+  method: 'POST', body: JSON.stringify({ concurrency: +e.target.value }) }).catch(() => {});
+$('#btnPlan').onclick = () => start('plan');
+$('#btnApply').onclick = () => {
+  if (!state.tokenSet) return openTokenDlg();
+  if (!state.selected.size) return showErr('Selecione ao menos um firewall alvo.');
+  const verb = $('#removeMode').checked ? 'REMOVER a regra de' : 'criar/atualizar a regra em';
+  $('#confirmText').textContent =
+    `Você vai ${verb} ${state.selected.size} firewall(s). A operação é idempotente, mas afeta produção.`;
+  $('#confirmInput').value = '';
+  $('#confirmDlg').showModal();
+  setTimeout(() => $('#confirmInput').focus(), 50);
+};
+$('#confirmCancel').onclick = () => $('#confirmDlg').close();
+$('#confirmOk').onclick = () => {
+  if ($('#confirmInput').value.trim().toUpperCase() !== 'APLICAR') { $('#confirmInput').focus(); return; }
+  $('#confirmDlg').close(); start('apply');
+};
+$('#confirmInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#confirmOk').click(); });
+$('#tokenBadge').onclick = openTokenDlg;
+$('#tokenCancel').onclick = () => { $('#tokenInput').value = ''; $('#tokenDlg').close(); };
+$('#tokenOk').onclick = saveToken;
+$('#tokenClear').onclick = clearToken;
+$('#tokenInput').addEventListener('keydown', e => { if (e.key === 'Enter') saveToken(); });
+
+(async function init() {
+  try {
+    const st = await api('/api/state');
+    state.catalog = st.catalog;
+    $('#baseUrl').textContent = st.base_url;
+    $('#conc').value = st.concurrency;
+    $('#behavior').innerHTML = st.catalog.behaviors.map(b =>
+      `<option value="${esc(b.id)}">${esc(b.label)}</option>`).join('');
+    $('#behaviorHint').textContent = (st.catalog.behaviors[0] || {}).description || '';
+    addCondition({ variable: 'request_uri', operator: 'is_equal', value: '' });
+    renderTokenState(st);
+    if (!st.token_set) openTokenDlg();
+  } catch (e) { showErr(e.message); }
+  loadFirewalls(false);
+})();
+</script>
+</body>
+</html>

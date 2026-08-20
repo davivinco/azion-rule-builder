@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# histórico de aplicações — trilha de auditoria local, fica fora do repositório
+.azion-rule-builder/
+
+# nunca versionar credenciais
+.env
+*.token
