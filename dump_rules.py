@@ -28,8 +28,14 @@ def main() -> int:
         print("erro: defina AZION_TOKEN.", file=sys.stderr)
         return 1
 
-    client = azion.AzionClient(
-        token=token, base_url=os.environ.get("AZION_BASE_URL", azion.DEFAULT_BASE_URL)
+    try:
+        version = azion.normalize_api_version(os.environ.get("AZION_API_VERSION"))
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
+        return 1
+    client = azion.make_client(
+        token=token, api_version=version,
+        base_url=os.environ.get("AZION_BASE_URL") or azion.default_base_url(version),
     )
 
     if len(sys.argv) < 2:
@@ -47,12 +53,14 @@ def main() -> int:
 
     fw_id = sys.argv[1]
     try:
-        rules = client.list_rules(fw_id)
+        # CRU de propósito: sem passar pela tradução para o formato neutro. O objetivo
+        # aqui é ver o que a API devolve, não o que o cliente entendeu dela.
+        rules = client.list_rules_raw(fw_id)
     except azion.ApiError as exc:
         print(f"falha ao ler as regras: {exc}", file=sys.stderr)
         return 2
 
-    print(f"# {len(rules)} regra(s) no firewall {fw_id}\n")
+    print(f"# {len(rules)} regra(s) no firewall {fw_id}, como a API {version} devolveu\n")
     print(json.dumps(rules, indent=2, ensure_ascii=False))
 
     # destaca as chaves usadas dentro de cada condição — é onde está a resposta

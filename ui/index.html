@@ -63,7 +63,8 @@
   .cond .rm{background:none;border:1px solid var(--border);color:var(--muted);
             border-radius:7px;cursor:pointer;padding:8px 10px;font-size:13px}
   .cond .rm:hover{color:var(--delete);border-color:#5a2a24}
-  .joiner{font-size:11px;font-family:var(--mono);color:var(--muted);margin:0 0 9px 2px}
+  select.joiner{width:auto;display:inline-block;font-size:11px;font-family:var(--mono);
+                color:var(--muted);margin:0 0 9px 2px;padding:4px 6px}
   .chip{font-size:11px;font-family:var(--mono);padding:2px 7px;border-radius:5px;
         border:1px solid var(--border);color:var(--muted)}
   .chip.on{color:var(--create);border-color:#1e4433}
@@ -119,8 +120,13 @@
 <header>
   <div class="logo"></div>
   <h1>Azion Rule Builder</h1>
+  <span class="badge" id="apiBadge">API
+    <select id="apiVersion" style="width:auto;display:inline-block;font:inherit;
+            font-size:11px;font-family:var(--mono);padding:1px 4px;margin-left:5px">
+      <option value="v4">v4</option>
+      <option value="v3">v3 · deprecada</option>
+    </select></span>
   <span class="badge" id="baseUrl">—</span>
-  <span class="badge warn">API v3 · deprecada</span>
   <div class="spacer"></div>
   <button class="badge" id="tokenBadge" style="cursor:pointer;font:inherit;font-size:11px">token: —</button>
   <span class="badge">concorrência
@@ -185,10 +191,8 @@
           <label class="badge" style="cursor:pointer"><input type="checkbox" id="onlyActive" checked> só ativos</label>
         </div>
         <div class="toolbar">
-          <button class="link" id="tgtAll">todos visíveis</button>
-          <button class="link" id="tgtNone">limpar</button>
-          <button class="link" id="tgt1">canário (1)</button>
-          <button class="link" id="tgt5">onda (5)</button>
+          <button class="link" id="tgtNone">Limpar</button>
+          <button class="link" id="tgt5">Todos</button>
           <span class="muted" id="tgtCount" style="margin-left:auto;font-size:12px"></span>
         </div>
         <div class="scroll" id="targets"><div class="empty">Carregando frota…</div></div>
@@ -206,6 +210,10 @@
           <div class="warn-box" id="moduleWarn" style="display:none"></div>
           <label class="switch" style="margin-top:12px"><input type="checkbox" id="removeMode">
             <span><b>Modo remoção</b><span class="d">Em vez de criar, remove dos alvos a regra com este nome.</span></span>
+          </label>
+          <label class="switch" style="margin-top:8px"><input type="checkbox" id="updateOnlyMode">
+            <span><b>Modo alteração</b><span class="d">Atualiza os alvos que já têm uma regra com este nome
+              para os valores atuais do formulário; nunca cria regra nova.</span></span>
           </label>
           <div class="toolbar" style="margin:14px 0 0">
             <button class="btn" id="btnPlan">Simular (plan)</button>
@@ -285,6 +293,8 @@ const $ = (s) => document.querySelector(s);
 const state = {
   catalog: null, firewalls: [], selected: new Set(),
   conditions: [], tokenSet: false, timer: null, previewTimer: null,
+  networkLists: null, networkListsLoading: false, networkListsError: '',
+  apiVersion: 'v4',
 };
 
 async function api(path, opts) {
@@ -313,6 +323,36 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   if (b.dataset.tab === 'historico') loadHistory();
 });
 
+/* ---------- versão da API ---------- */
+function renderApiVersion(st) {
+  state.apiVersion = st.api_version;
+  $('#apiVersion').value = st.api_version;
+  // v3 está deprecada: o badge fica amarelo para que a escolha não passe despercebida
+  $('#apiBadge').classList.toggle('warn', st.api_version === 'v3');
+  if (st.base_url) $('#baseUrl').textContent = st.base_url;
+}
+async function changeApiVersion(version) {
+  const previous = state.apiVersion;
+  $('#apiVersion').disabled = true;
+  try {
+    const st = await api('/api/api-version', {
+      method: 'POST', body: JSON.stringify({ api_version: version }),
+    });
+    renderApiVersion(st);
+    showErr('');
+    // a frota e as Network Lists vieram da outra API — nada disso vale mais
+    state.firewalls = []; state.selected.clear(); renderTargets();
+    state.networkLists = null; renderConditions();
+    loadFirewalls(true);
+    refreshPreview();
+  } catch (e) {
+    $('#apiVersion').value = previous;
+    showErr('Não foi possível trocar de versão: ' + e.message);
+  } finally {
+    $('#apiVersion').disabled = false;
+  }
+}
+
 /* ---------- token ---------- */
 function renderTokenState(st) {
   state.tokenSet = !!st.token_set;
@@ -337,6 +377,7 @@ async function saveToken() {
     $('#tokenInput').value = '';
     renderTokenState(st); $('#tokenDlg').close(); showErr('');
     loadFirewalls(true);
+    state.networkLists = null; renderConditions();
   } catch (e) { $('#tokenErr').textContent = e.message; }
   finally { $('#tokenOk').disabled = false; }
 }
@@ -345,14 +386,48 @@ async function clearToken() {
     const st = await api('/api/token', { method: 'POST', body: JSON.stringify({ action: 'clear' }) });
     renderTokenState(st); $('#tokenDlg').close();
     state.firewalls = []; state.selected.clear(); renderTargets();
+    state.networkLists = null; renderConditions();
   } catch (e) { $('#tokenErr').textContent = e.message; }
 }
 
 /* ---------- condições ---------- */
 function addCondition(cond) {
   const first = state.catalog.variables[0];
-  state.conditions.push(cond || { variable: first.id, operator: 'is_equal', value: '' });
+  state.conditions.push(cond || { variable: first.id, operator: 'is_equal', value: '', conditional: 'and' });
   renderConditions();
+}
+async function ensureNetworkLists() {
+  if (state.networkLists !== null || state.networkListsLoading || !state.tokenSet) return;
+  state.networkListsLoading = true;
+  state.networkListsError = '';
+  try {
+    const data = await api('/api/network-lists');
+    state.networkLists = data.network_lists || [];
+  } catch (e) {
+    // engolir o motivo aqui já custou uma sessão de diagnóstico: o campo caía para
+    // "nenhuma encontrada" mesmo quando a causa era 404 de path errado.
+    state.networkLists = [];
+    state.networkListsError = e.message;
+  } finally {
+    state.networkListsLoading = false;
+    renderConditions();
+  }
+}
+function networkListField(i, c) {
+  if (state.tokenSet && Array.isArray(state.networkLists) && state.networkLists.length) {
+    const opts = state.networkLists.map(nl =>
+      `<option value="${esc(nl.id)}"${String(nl.id) === String(c.value || '') ? ' selected' : ''}>` +
+      `${esc(nl.name)} (#${esc(nl.id)})</option>`).join('');
+    return `<select data-i="${i}" data-k="value"><option value="">selecione…</option>${opts}</select>`;
+  }
+  ensureNetworkLists();
+  const hint = !state.tokenSet ? 'configure um token para listar'
+    : state.networkListsLoading ? 'carregando Network Lists…'
+    : state.networkListsError ? 'falhou: ' + state.networkListsError
+    : 'nenhuma Network List nesta conta — informe o ID';
+  return `<input type="text" data-i="${i}" data-k="value" value="${esc(c.value || '')}" `
+    + `placeholder="ID numérico" title="${esc(hint)}">`
+    + `<div class="muted" style="font-size:11px;margin-top:4px">${esc(hint)}</div>`;
 }
 function renderConditions() {
   const box = $('#conds');
@@ -362,10 +437,20 @@ function renderConditions() {
       `<option value="${esc(v.id)}"${v.id === c.variable ? ' selected' : ''}>${esc(v.label)}</option>`).join('');
     const opOpts = state.catalog.operators.map(o =>
       `<option value="${esc(o.id)}"${o.id === c.operator ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
-    const joiner = i > 0 ? '<div class="joiner">E</div>' : '';
-    const valueField = opSpec.needs_value === false
-      ? `<input type="text" disabled placeholder="(sem valor)" style="opacity:.4">`
-      : `<input type="text" data-i="${i}" data-k="value" value="${esc(c.value || '')}" placeholder="valor">`;
+    let joiner = '';
+    if (i > 0) {
+      const condOpts = state.catalog.conditionals.map(cd =>
+        `<option value="${esc(cd.id)}"${cd.id === (c.conditional || 'and') ? ' selected' : ''}>${esc(cd.label)}</option>`).join('');
+      joiner = `<select class="joiner" data-i="${i}" data-k="conditional">${condOpts}</select>`;
+    }
+    let valueField;
+    if (opSpec.needs_value === false) {
+      valueField = `<input type="text" disabled placeholder="(sem valor)" style="opacity:.4">`;
+    } else if (opSpec.value_type === 'int') {
+      valueField = networkListField(i, c);
+    } else {
+      valueField = `<input type="text" data-i="${i}" data-k="value" value="${esc(c.value || '')}" placeholder="valor">`;
+    }
     return `${joiner}<div class="cond">
       <div><label class="f">Variável</label><select data-i="${i}" data-k="variable">${varOpts}</select></div>
       <div><label class="f">Operador</label><select data-i="${i}" data-k="operator">${opOpts}</select></div>
@@ -497,6 +582,7 @@ async function start(kind) {
     rule_spec: ruleSpec(),
     target_ids: [...state.selected],
     remove: $('#removeMode').checked,
+    update_only: $('#updateOnlyMode').checked,
   };
   if (kind === 'apply') payload.confirm = 'APLICAR';
 
@@ -504,7 +590,7 @@ async function start(kind) {
     const { job_id } = await api('/api/' + kind, { method: 'POST', body: JSON.stringify(payload) });
     $('#resultCard').style.display = '';
     $('#resultTitle').textContent = kind === 'plan' ? 'Simulação (nada foi escrito)'
-      : (payload.remove ? 'Remoção aplicada' : 'Aplicação');
+      : (payload.remove ? 'Remoção aplicada' : payload.update_only ? 'Alteração aplicada' : 'Aplicação');
     $('#plans').innerHTML = ''; $('#log').innerHTML = ''; $('#summary').innerHTML = '';
     $('#bar').style.width = '0%';
     $('#resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -567,10 +653,11 @@ async function loadHistory() {
   try {
     const { items } = await api('/api/history');
     $('#history').innerHTML = items.length ? `<table>
-      <tr><th>quando</th><th>regra</th><th>resultado</th><th></th></tr>
+      <tr><th>quando</th><th>API</th><th>regra</th><th>resultado</th><th></th></tr>
       ${items.map(i => `<tr>
         <td class="muted">${esc(new Date(i.started_at * 1000).toLocaleString())}</td>
-        <td>${esc(i.description || '—')}${i.remove ? ' <span class="chip">remoção</span>' : ''}</td>
+        <td><span class="chip">${esc(i.api_version || 'v3')}</span></td>
+        <td>${esc(i.description || '—')}${i.remove ? ' <span class="chip">remoção</span>' : ''}${i.update_only ? ' <span class="chip">alteração</span>' : ''}</td>
         <td>${Object.entries(i.summary || {}).map(([k, v]) =>
               `<span class="act ${k}">${esc(k)} ${v}</span>`).join(' ')}</td>
         <td class="muted">${esc(i.status)}</td>
@@ -580,14 +667,18 @@ async function loadHistory() {
 }
 
 /* ---------- ligações ---------- */
+$('#removeMode').onchange = () => { if ($('#removeMode').checked) $('#updateOnlyMode').checked = false; };
+$('#updateOnlyMode').onchange = () => { if ($('#updateOnlyMode').checked) $('#removeMode').checked = false; };
 $('#addCond').onclick = () => addCondition();
 $('#reload').onclick = () => loadFirewalls(true);
 $('#filter').oninput = renderTargets;
 $('#onlyActive').onchange = renderTargets;
-$('#tgtAll').onclick = () => { visibleTargets().forEach(f => state.selected.add(String(f.id))); renderTargets(); };
 $('#tgtNone').onclick = () => { state.selected.clear(); renderTargets(); };
-const wave = n => () => { state.selected.clear(); visibleTargets().slice(0, n).forEach(f => state.selected.add(String(f.id))); renderTargets(); };
-$('#tgt1').onclick = wave(1); $('#tgt5').onclick = wave(5);
+$('#tgt5').onclick = () => {
+  state.selected.clear();
+  visibleTargets().forEach(f => state.selected.add(String(f.id)));
+  renderTargets();
+};
 ['#ruleName', '#ruleDesc'].forEach(s => $(s).oninput = schedulePreview);
 $('#isActive').onchange = schedulePreview;
 $('#behavior').onchange = () => {
@@ -601,7 +692,9 @@ $('#btnPlan').onclick = () => start('plan');
 $('#btnApply').onclick = () => {
   if (!state.tokenSet) return openTokenDlg();
   if (!state.selected.size) return showErr('Selecione ao menos um firewall alvo.');
-  const verb = $('#removeMode').checked ? 'REMOVER a regra de' : 'criar/atualizar a regra em';
+  const verb = $('#removeMode').checked ? 'REMOVER a regra de'
+    : $('#updateOnlyMode').checked ? 'ATUALIZAR (sem criar) a regra em'
+    : 'criar/atualizar a regra em';
   $('#confirmText').textContent =
     `Você vai ${verb} ${state.selected.size} firewall(s). A operação é idempotente, mas afeta produção.`;
   $('#confirmInput').value = '';
@@ -614,6 +707,7 @@ $('#confirmOk').onclick = () => {
   $('#confirmDlg').close(); start('apply');
 };
 $('#confirmInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#confirmOk').click(); });
+$('#apiVersion').onchange = e => changeApiVersion(e.target.value);
 $('#tokenBadge').onclick = openTokenDlg;
 $('#tokenCancel').onclick = () => { $('#tokenInput').value = ''; $('#tokenDlg').close(); };
 $('#tokenOk').onclick = saveToken;
@@ -624,7 +718,11 @@ $('#tokenInput').addEventListener('keydown', e => { if (e.key === 'Enter') saveT
   try {
     const st = await api('/api/state');
     state.catalog = st.catalog;
-    $('#baseUrl').textContent = st.base_url;
+    renderApiVersion(st);
+    if (st.base_url_pinned) {
+      $('#apiVersion').title = 'a base URL foi fixada com --base-url; trocar de versão '
+        + 'muda apenas o formato das chamadas, não o endereço';
+    }
     $('#conc').value = st.concurrency;
     $('#behavior').innerHTML = st.catalog.behaviors.map(b =>
       `<option value="${esc(b.id)}">${esc(b.label)}</option>`).join('');

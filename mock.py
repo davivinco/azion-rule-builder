@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-mock.py — API v3 falsa, para exercitar o console sem tocar numa conta real.
+mock.py — API falsa da Azion, nas duas versões, para exercitar o console sem tocar numa
+conta real.
 
-    python3 mock.py            # porta 8099
+    python3 mock.py            # porta 8099, atende v3 e v4
+
+O mesmo endereço serve as duas versões, cada uma na sua família de caminhos:
+
+    v3   /edge_firewall, /edge_firewall/{id}/rules_engine, /network_lists
+    v4   /workspace/firewalls, /workspace/firewalls/{id}/request_rules,
+         /workspace/network_lists           (o prefixo /v4 é aceito e ignorado)
+
+Por isso `--base-url http://127.0.0.1:8099` funciona nas duas, e dá para trocar de versão
+pela tela sem reiniciar nada.
 
 Token aceito: qualquer um MENOS "ruim" (que devolve 401, para testar a recusa).
 A frota cobre os casos interessantes:
@@ -12,6 +22,10 @@ A frota cobre os casos interessantes:
   #3 prod-gamma    SEM Network Protection (SKIP se a regra usar a variável network)
   #4 staging-delta inativo, sem regras (CREATE)
   #5 flaky-echo    devolve 429 na primeira leitura, para exercitar o retry
+
+O estado é guardado no formato da v3 e traduzido na saída, do mesmo jeito que o cliente
+faz na entrada. Assim as duas versões enxergam a mesma frota: criar uma regra na v4 e
+reler na v3 mostra a mesma regra.
 """
 
 from __future__ import annotations
@@ -20,7 +34,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 PORT = 8099
 BAD_TOKEN = "ruim"
@@ -64,25 +78,136 @@ RULES: Dict[int, List[Dict[str, Any]]] = {
     5: [],
 }
 
+# mesma forma que a API real devolve: id, name, list_type
+NETWORK_LISTS: List[Dict[str, Any]] = [
+    {"id": 55732, "name": "Paises", "list_type": "countries", "last_editor": "mock"},
+    {"id": 2, "name": "Azion IP Tor Exit Nodes", "list_type": "ip_cidr", "last_editor": "Azion"},
+]
+
 NEXT_ID = {"v": 900}
 FLAKY_HITS = {"v": 0}
 
-RE_RULES = re.compile(r"^/edge_firewall/(\d+)/rules_engine/?$")
-RE_RULE = re.compile(r"^/edge_firewall/(\d+)/rules_engine/(\d+)/?$")
+ROUTES = {
+    "v3": {
+        "firewalls": re.compile(r"^/edge_firewall/?$"),
+        "network_lists": re.compile(r"^/network_lists/?$"),
+        "rules": re.compile(r"^/edge_firewall/(\d+)/rules_engine/?$"),
+        "rule": re.compile(r"^/edge_firewall/(\d+)/rules_engine/(\d+)/?$"),
+    },
+    "v4": {
+        "firewalls": re.compile(r"^/workspace/firewalls/?$"),
+        "network_lists": re.compile(r"^/workspace/network_lists/?$"),
+        "rules": re.compile(r"^/workspace/firewalls/(\d+)/request_rules/?$"),
+        "rule": re.compile(r"^/workspace/firewalls/(\d+)/request_rules/(\d+)/?$"),
+    },
+}
 
-# Chaves aceitas dentro de uma condição de criteria. A API real ignora em silêncio o que
-# não reconhece — e foi assim que uma regra foi criada sem o valor de comparação, sem
-# nenhum erro. Aqui rejeitamos, para que esse tipo de erro apareça no teste.
-# Chaves conferidas contra uma conta real via dump_rules.py: o valor chama `argument`.
+
+def match_route(path: str) -> Tuple[Optional[str], Optional[str], Tuple[str, ...]]:
+    """(versão, recurso, grupos) para o caminho pedido."""
+    if path.startswith("/v4/"):
+        path = path[3:]
+    for version, routes in ROUTES.items():
+        for resource, pattern in routes.items():
+            m = pattern.match(path)
+            if m:
+                return version, resource, m.groups()
+    return None, None, ()
+
+
+# --------------------------------------------------------------------------------------
+# Tradução para o formato de fio de cada versão. Espelha o que azion.py faz do outro lado.
+# --------------------------------------------------------------------------------------
+
+
+def firewall_out(fw: Dict[str, Any], version: str) -> Dict[str, Any]:
+    if version == "v3":
+        return fw
+    return {
+        "id": fw["id"], "name": fw["name"], "active": fw["is_active"],
+        "last_editor": "mock", "last_modified": "2026-01-01T00:00:00Z",
+        "product_version": "1.0", "debug": False,
+        "modules": {
+            "ddos_protection": {"enabled": True},
+            "waf": {"enabled": fw["waf_enabled"]},
+            "functions": {"enabled": fw["edge_functions_enabled"]},
+            "network_protection": {"enabled": fw["network_protection_enabled"]},
+        },
+    }
+
+
+def rule_out(rule: Dict[str, Any], version: str) -> Dict[str, Any]:
+    if version == "v3":
+        return json.loads(json.dumps(rule))
+    criteria = []
+    for group in rule.get("criteria") or []:
+        criteria.append([
+            {k: ("${" + str(v) + "}" if k == "variable" else v) for k, v in cond.items()}
+            for cond in group
+        ])
+    return {
+        "id": rule["id"], "name": rule["name"],
+        "description": rule.get("description", ""),
+        "active": rule.get("is_active", True),
+        "order": rule.get("order", 0),
+        "last_editor": "mock", "last_modified": "2026-01-01T00:00:00Z",
+        "criteria": criteria,
+        "behaviors": [{"type": b.get("name")} for b in rule.get("behaviors") or []],
+    }
+
+
+def rule_in(body: Dict[str, Any], version: str) -> Dict[str, Any]:
+    """Corpo recebido -> formato interno (v3). Assume que já passou pela validação."""
+    if version == "v3":
+        return json.loads(json.dumps(body))
+    criteria = []
+    for group in body.get("criteria") or []:
+        criteria.append([
+            {k: (str(v)[2:-1] if k == "variable" else v) for k, v in cond.items()}
+            for cond in group
+        ])
+    return {
+        "name": body.get("name"),
+        "description": body.get("description", ""),
+        "is_active": body.get("active", True),
+        "criteria": criteria,
+        "behaviors": [{"name": b.get("type")} for b in body.get("behaviors") or []],
+    }
+
+
+# --------------------------------------------------------------------------------------
+# Validação
+#
+# A API real ignora em silêncio o que não reconhece — e foi assim que uma regra foi criada
+# sem o valor de comparação, sem nenhum erro. Aqui rejeitamos, para que esse tipo de erro
+# apareça no teste em vez de em produção.
+# --------------------------------------------------------------------------------------
+
 COND_KEYS_OBRIGATORIAS = {"conditional", "variable", "operator"}
-COND_KEYS_OPCIONAIS = {"argument"}
-COND_KEYS = COND_KEYS_OBRIGATORIAS | COND_KEYS_OPCIONAIS
+COND_KEYS = COND_KEYS_OBRIGATORIAS | {"argument"}
+
+# a v4 declara additionalProperties:false; mandar "is_active" junto de "active" é erro
+RULE_KEYS = {
+    "v3": {"name", "description", "is_active", "criteria", "behaviors"},
+    "v4": {"name", "description", "active", "criteria", "behaviors"},
+}
+ATIVO_KEY = {"v3": "is_active", "v4": "active"}
+BEHAVIOR_KEY = {"v3": "name", "v4": "type"}
+
+# na v4 a variável vai envolvida em chaves: ${host}. Parênteses são recusados aqui de
+# propósito — foi o erro que o enum do OpenAPI publicado induz.
+RE_V4_VAR = re.compile(r"^\$\{[a-z_]+\}$")
 
 
-def validar_regra(body: dict) -> str:
+def validar_regra(body: dict, version: str) -> str:
     """Devolve mensagem de erro, ou string vazia se a regra estiver bem formada."""
+    desconhecidas = set(body) - RULE_KEYS[version]
+    if desconhecidas:
+        return (f"a {version} não reconhece o(s) campo(s): "
+                f"{', '.join(sorted(desconhecidas))}")
     if not str(body.get("name") or "").strip():
         return "name é obrigatório"
+
     criteria = body.get("criteria")
     if not isinstance(criteria, list) or not criteria:
         return "criteria deve ser uma lista não vazia"
@@ -95,16 +220,27 @@ def validar_regra(body: dict) -> str:
             faltando = COND_KEYS_OBRIGATORIAS - set(cond)
             if faltando:
                 return "condição sem os campos: " + ", ".join(sorted(faltando))
-            desconhecidas = set(cond) - COND_KEYS
-            if desconhecidas:
+            sobrando = set(cond) - COND_KEYS
+            if sobrando:
                 return (f"condição com campo(s) que a API não reconhece: "
-                        f"{', '.join(sorted(desconhecidas))}")
+                        f"{', '.join(sorted(sobrando))}")
+            variable = str(cond.get("variable") or "")
+            if version == "v4" and not RE_V4_VAR.match(variable):
+                return (f"a v4 espera a variável no formato ${{nome}}; recebi {variable!r}")
+            if version == "v3" and not re.match(r"^[a-z_]+$", variable):
+                return (f"a v3 espera a variável crua, sem envelope; recebi {variable!r}")
+
     behaviors = body.get("behaviors")
     if not isinstance(behaviors, list) or not behaviors:
         return "behaviors deve ser uma lista não vazia"
+    chave = BEHAVIOR_KEY[version]
     for beh in behaviors:
-        if not isinstance(beh, dict) or "name" not in beh:
-            return "cada behavior precisa de name"
+        if not isinstance(beh, dict) or chave not in beh:
+            return f"na {version}, cada behavior precisa de {chave!r}"
+        sobrando = set(beh) - {chave}
+        if sobrando:
+            return (f"behavior com campo(s) que a {version} não reconhece: "
+                    f"{', '.join(sorted(sobrando))}")
     return ""
 
 
@@ -122,11 +258,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _guard(self) -> bool:
+    def _page(self, items: List[dict]) -> Dict[str, Any]:
+        return {"count": len(items), "total_pages": 1, "page": 1,
+                "page_size": 100, "results": items}
+
+    def _guard(self, version: str) -> bool:
         """Valida Accept e Authorization como a API real faz."""
         accept = self.headers.get("Accept") or ""
-        if "version=3" not in accept:
-            self._send(400, {"detail": "accept header errado"})
+        if version == "v3" and "version=3" not in accept:
+            self._send(400, {"detail": "accept header errado: a v3 exige version=3"})
             return False
         auth = self.headers.get("Authorization") or ""
         if not auth.startswith("Token "):
@@ -146,20 +286,36 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return {}
 
+    def _route(self):
+        return match_route(self.path.split("?")[0])
+
+    def _not_found(self, version: Optional[str]) -> None:
+        # a v4 responde 204 sem corpo em rota inexistente, e não 404 — reproduzido aqui
+        # de propósito, porque é o comportamento que esconde um caminho errado
+        if version == "v4":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._send(404, {"detail": "not found"})
+
     # -- rotas --------------------------------------------------------------------------
 
     def do_GET(self):  # noqa: N802
-        if not self._guard():
+        version, resource, groups = self._route()
+        if not version:
+            return self._not_found(None)
+        if not self._guard(version):
             return
-        path = self.path.split("?")[0]
 
-        if path.rstrip("/") == "/edge_firewall":
-            return self._send(200, {"count": len(FIREWALLS), "total_pages": 1,
-                                    "results": FIREWALLS})
+        if resource == "firewalls":
+            return self._send(200, self._page([firewall_out(f, version) for f in FIREWALLS]))
 
-        m = RE_RULES.match(path)
-        if m:
-            fw = int(m.group(1))
+        if resource == "network_lists":
+            return self._send(200, self._page(NETWORK_LISTS))
+
+        if resource == "rules":
+            fw = int(groups[0])
             # o flaky-echo devolve 429 na primeira leitura, para exercitar o backoff
             if fw == 5:
                 with LOCK:
@@ -171,53 +327,66 @@ class Handler(BaseHTTPRequestHandler):
                         self.end_headers()
                         return
             with LOCK:
-                rules = RULES.get(fw, [])
-                return self._send(200, {"count": len(rules), "total_pages": 1,
-                                        "results": json.loads(json.dumps(rules))})
+                rules = [rule_out(r, version) for r in RULES.get(fw, [])]
+            return self._send(200, self._page(rules))
 
-        self._send(404, {"detail": "not found"})
+        return self._not_found(version)
 
     def do_POST(self):  # noqa: N802
-        if not self._guard():
+        version, resource, groups = self._route()
+        if not version or resource != "rules":
+            return self._not_found(version)
+        if not self._guard(version):
             return
-        m = RE_RULES.match(self.path.split("?")[0])
-        if not m:
-            return self._send(404, {"detail": "not found"})
-        fw = int(m.group(1))
+
+        fw = int(groups[0])
         body = self._body()
-        erro = validar_regra(body)
+        erro = validar_regra(body, version)
         if erro:
             return self._send(400, {"detail": erro})
         with LOCK:
             NEXT_ID["v"] += 1
-            rule = dict(body)
+            rule = rule_in(body, version)
             rule["id"] = NEXT_ID["v"]
-            rule.setdefault("order", len(RULES.setdefault(fw, [])) + 1)
+            rule["order"] = len(RULES.setdefault(fw, [])) + 1
             RULES[fw].append(rule)
-        self._send(201, {"results": rule})
+            saida = rule_out(rule, version)
+        if version == "v4":
+            return self._send(201, {"state": "executed", "data": saida})
+        self._send(201, {"results": saida})
 
     def do_PATCH(self):  # noqa: N802
-        if not self._guard():
+        version, resource, groups = self._route()
+        if not version or resource != "rule":
+            return self._not_found(version)
+        if not self._guard(version):
             return
-        m = RE_RULE.match(self.path.split("?")[0])
-        if not m:
-            return self._send(404, {"detail": "not found"})
-        fw, rid = int(m.group(1)), int(m.group(2))
+
+        fw, rid = int(groups[0]), int(groups[1])
         body = self._body()
+        erro = validar_regra(body, version)
+        if erro:
+            return self._send(400, {"detail": erro})
         with LOCK:
             for rule in RULES.get(fw, []):
                 if rule["id"] == rid:
-                    rule.update(body)
-                    return self._send(200, {"results": rule})
-        self._send(404, {"detail": "rule not found"})
+                    rule.update(rule_in(body, version))
+                    saida = rule_out(rule, version)
+                    break
+            else:
+                return self._send(404, {"detail": "rule not found"})
+        if version == "v4":
+            return self._send(200, {"state": "executed", "data": saida})
+        self._send(200, {"results": saida})
 
     def do_DELETE(self):  # noqa: N802
-        if not self._guard():
+        version, resource, groups = self._route()
+        if not version or resource != "rule":
+            return self._not_found(version)
+        if not self._guard(version):
             return
-        m = RE_RULE.match(self.path.split("?")[0])
-        if not m:
-            return self._send(404, {"detail": "not found"})
-        fw, rid = int(m.group(1)), int(m.group(2))
+
+        fw, rid = int(groups[0]), int(groups[1])
         with LOCK:
             before = len(RULES.get(fw, []))
             RULES[fw] = [r for r in RULES.get(fw, []) if r["id"] != rid]
@@ -229,5 +398,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"mock da API v3 em http://127.0.0.1:{PORT}  (token '{BAD_TOKEN}' => 401)")
+    print(f"mock da API da Azion em http://127.0.0.1:{PORT}  (token '{BAD_TOKEN}' => 401)")
+    print("  v3: /edge_firewall …    v4: /workspace/firewalls …  (prefixo /v4 opcional)")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

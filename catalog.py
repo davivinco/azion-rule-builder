@@ -90,6 +90,13 @@ BEHAVIORS: List[Dict[str, Any]] = [
      "description": "Encerra a conexão sem resposta. O cliente vê um timeout."},
 ]
 
+# Como a condição se encadeia com a anterior, dentro do mesmo grupo de criteria.
+# "and" tem precedência implícita sobre "or" (mesmo comportamento do Rules Engine da Azion).
+CONDITIONALS: List[Dict[str, Any]] = [
+    {"id": "and", "label": "E"},
+    {"id": "or", "label": "OU"},
+]
+
 # --------------------------------------------------------------------------------------
 # Índices e helpers
 # --------------------------------------------------------------------------------------
@@ -97,6 +104,7 @@ BEHAVIORS: List[Dict[str, Any]] = [
 VARIABLES_BY_ID = {v["id"]: v for v in CRITERIA_VARIABLES}
 OPERATORS_BY_ID = {o["id"]: o for o in OPERATORS}
 BEHAVIORS_BY_ID = {b["id"]: b for b in BEHAVIORS}
+CONDITIONALS_BY_ID = {c["id"]: c for c in CONDITIONALS}
 
 MODULE_LABELS = {
     "waf_enabled": "WAF",
@@ -111,6 +119,7 @@ def as_json() -> Dict[str, Any]:
         "variables": CRITERIA_VARIABLES,
         "operators": OPERATORS,
         "behaviors": BEHAVIORS,
+        "conditionals": CONDITIONALS,
         "module_labels": MODULE_LABELS,
     }
 

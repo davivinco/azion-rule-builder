@@ -4,6 +4,7 @@
 verify_catalog.py — confere o catálogo contra uma conta real. SOMENTE LEITURA.
 
     AZION_TOKEN='...' python3 verify_catalog.py
+    AZION_TOKEN='...' AZION_API_VERSION=v3 python3 verify_catalog.py   # padrão: v4
 
 Lê as regras que já existem nos seus firewalls e compara os identificadores encontrados
 com os que estão em catalog.py. Serve para responder à pergunta que a documentação
@@ -30,10 +31,17 @@ def main() -> int:
               file=sys.stderr)
         return 1
 
-    base_url = os.environ.get("AZION_BASE_URL", azion.DEFAULT_BASE_URL)
-    client = azion.AzionClient(token=token, base_url=base_url)
+    try:
+        version = azion.normalize_api_version(os.environ.get("AZION_API_VERSION"))
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
+        return 1
+    base_url = os.environ.get("AZION_BASE_URL") or azion.default_base_url(version)
+    client = azion.make_client(token=token, api_version=version, base_url=base_url)
 
-    print(f"lendo {base_url} (somente leitura)…\n")
+    # o cliente devolve tudo em formato neutro, então a conferência abaixo vale igual nas
+    # duas versões: a variável já chega crua e o behavior já chega em `name`
+    print(f"lendo {base_url} na API {version} (somente leitura)…\n")
     try:
         firewalls = client.list_firewalls()
     except azion.ApiError as exc:

@@ -47,10 +47,14 @@ ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 
 CONFIG: Dict[str, Any] = {
     "client": None,
-    "base_url": azion.DEFAULT_BASE_URL,
+    "api_version": azion.DEFAULT_API_VERSION,
+    "base_url": azion.default_base_url(azion.DEFAULT_API_VERSION),
     "concurrency": 4,
     "verbose": False,
     "token_hint": None,
+    # base_url escolhida na linha de comando (o mock, por exemplo). Quando fixada, trocar
+    # de versão pela tela não pode sobrescrever a escolha do usuário.
+    "base_url_pinned": False,
 }
 CONFIG_LOCK = threading.Lock()
 
@@ -58,6 +62,7 @@ JOBS: Dict[str, Dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 
 FIREWALL_CACHE: Dict[str, Any] = {"data": None, "at": 0.0}
+NETWORK_LIST_CACHE: Dict[str, Any] = {"data": None, "at": 0.0}
 CACHE_TTL = 60.0
 
 
@@ -66,22 +71,53 @@ CACHE_TTL = 60.0
 # --------------------------------------------------------------------------------------
 
 
-def set_token(token: str, base_url: Optional[str] = None) -> None:
+def drop_caches() -> None:
+    FIREWALL_CACHE.update({"data": None, "at": 0.0})
+    NETWORK_LIST_CACHE.update({"data": None, "at": 0.0})
+
+
+def set_token(
+    token: str, base_url: Optional[str] = None, api_version: Optional[str] = None
+) -> None:
+    version = azion.normalize_api_version(api_version or CONFIG["api_version"])
     url = base_url or CONFIG["base_url"]
     with CONFIG_LOCK:
-        CONFIG["client"] = azion.AzionClient(
-            token=token, base_url=url, verbose=CONFIG["verbose"]
+        CONFIG["client"] = azion.make_client(
+            token=token, api_version=version, base_url=url, verbose=CONFIG["verbose"]
         )
+        CONFIG["api_version"] = version
         CONFIG["base_url"] = url
         CONFIG["token_hint"] = ("…" + token[-4:]) if len(token) > 4 else "…"
-    FIREWALL_CACHE.update({"data": None, "at": 0.0})
+    drop_caches()
 
 
 def clear_token() -> None:
     with CONFIG_LOCK:
         CONFIG["client"] = None
         CONFIG["token_hint"] = None
-    FIREWALL_CACHE.update({"data": None, "at": 0.0})
+    drop_caches()
+
+
+def set_api_version(api_version: str) -> None:
+    """Troca a versão da API em uso, reaproveitando o token que já está na memória.
+
+    A base_url acompanha a versão, a menos que tenha sido fixada na linha de comando.
+    A frota e as Network Lists em cache são descartadas: elas vêm de outra API agora.
+    """
+    version = azion.normalize_api_version(api_version)
+    with CONFIG_LOCK:
+        if version == CONFIG["api_version"]:
+            return
+        client = CONFIG["client"]
+        url = CONFIG["base_url"] if CONFIG["base_url_pinned"] else azion.default_base_url(version)
+        CONFIG["api_version"] = version
+        CONFIG["base_url"] = url
+        if client is not None:
+            CONFIG["client"] = azion.make_client(
+                token=client.token, api_version=version, base_url=url,
+                verbose=CONFIG["verbose"],
+            )
+    drop_caches()
 
 
 def jobs_running() -> bool:
@@ -95,6 +131,16 @@ def fetch_firewalls(client: azion.AzionClient, force: bool = False) -> List[dict
         return FIREWALL_CACHE["data"]
     data = client.list_firewalls()
     FIREWALL_CACHE.update({"data": data, "at": now})
+    return data
+
+
+def fetch_network_lists(client: azion.AzionClient, force: bool = False) -> List[dict]:
+    now = time.time()
+    if (not force and NETWORK_LIST_CACHE["data"] is not None
+            and now - NETWORK_LIST_CACHE["at"] < CACHE_TTL):
+        return NETWORK_LIST_CACHE["data"]
+    data = client.list_network_lists()
+    NETWORK_LIST_CACHE.update({"data": data, "at": now})
     return data
 
 
@@ -112,7 +158,12 @@ def new_job(kind: str, params: dict) -> Dict[str, Any]:
         "total": 0,
         "done": 0,
         "phase": "preparando",
+        # a versão de API fica gravada no histórico: a mesma regra vira um corpo diferente
+        # na v3 e na v4, e sem isso o registro não diz o que de fato foi enviado
+        "api_version": CONFIG["api_version"],
+        "base_url": CONFIG["base_url"],
         "rule": None,
+        "wire": None,
         "description": "",
         "plans": [],
         "results": [],
@@ -140,14 +191,16 @@ def run_job(job: dict) -> None:
 
     params = job["params"]
     remove = bool(params.get("remove"))
+    update_only = bool(params.get("update_only"))
     try:
         job["status"] = "running"
         job["phase"] = "montando a regra"
 
         rule = engine.build_rule(params["rule_spec"])
         job["rule"] = rule
+        job["wire"] = azion.rule_to_wire(rule, client.api_version)
         job["description"] = engine.describe_rule(rule)
-        log(job, job["description"])
+        log(job, f"API {client.api_version} — {job['description']}")
 
         job["phase"] = "carregando frota"
         firewalls = fetch_firewalls(client)
@@ -165,7 +218,7 @@ def run_job(job: dict) -> None:
         lock = threading.Lock()
 
         def do_plan(fw: dict) -> dict:
-            plan = engine.plan_for_firewall(client, fw, rule, remove=remove)
+            plan = engine.plan_for_firewall(client, fw, rule, remove=remove, update_only=update_only)
             with lock:
                 job["done"] += 1
                 log(job, f"#{plan['firewall_id']} {plan['firewall_name']}: "
@@ -242,7 +295,7 @@ def run_job(job: dict) -> None:
                         else "concluído COM DIVERGÊNCIA — confira o log")
         FIREWALL_CACHE["at"] = 0.0
 
-    except engine.ValidationError as exc:
+    except (engine.ValidationError, azion.TranslationError) as exc:
         job["status"] = "error"
         job["phase"] = "regra inválida"
         job["error"] = str(exc)
@@ -284,8 +337,10 @@ def history_index() -> List[dict]:
             "description": job.get("description"),
             "summary": job.get("summary"),
             "status": job.get("status"),
+            "api_version": job.get("api_version"),
             "started_at": job.get("started_at"),
             "remove": bool((job.get("params") or {}).get("remove")),
+            "update_only": bool((job.get("params") or {}).get("update_only")),
         })
     return items
 
@@ -370,8 +425,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             return self._json(200, {
                 "base_url": CONFIG["base_url"],
+                "base_url_pinned": CONFIG["base_url_pinned"],
                 "concurrency": CONFIG["concurrency"],
-                "api_version": "v3",
+                "api_version": CONFIG["api_version"],
+                "api_versions": list(azion.API_VERSIONS),
                 "history_dir": str(HISTORY_DIR),
                 "token_set": not self._need_token(),
                 "token_hint": CONFIG["token_hint"],
@@ -384,6 +441,15 @@ class Handler(BaseHTTPRequestHandler):
             force = (query.get("refresh") or ["0"])[0] == "1"
             try:
                 return self._json(200, {"firewalls": fetch_firewalls(CONFIG["client"], force)})
+            except azion.ApiError as exc:
+                return self._json(502, {"error": str(exc)})
+
+        if path == "/api/network-lists":
+            if self._need_token():
+                return self._json(428, {"error": "token não configurado", "need_token": True})
+            force = (query.get("refresh") or ["0"])[0] == "1"
+            try:
+                return self._json(200, {"network_lists": fetch_network_lists(CONFIG["client"], force)})
             except azion.ApiError as exc:
                 return self._json(502, {"error": str(exc)})
 
@@ -438,15 +504,33 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/token":
             return self._handle_token(body)
 
-        if path == "/api/preview":
-            # monta a regra e devolve o JSON, sem tocar na API. Alimenta o painel
-            # "JSON que será enviado" da interface.
+        if path == "/api/api-version":
+            if jobs_running():
+                return self._json(409, {"error": "há job em execução; aguarde"})
             try:
-                rule = engine.build_rule(body.get("rule_spec") or {})
-            except engine.ValidationError as exc:
+                set_api_version(str(body.get("api_version") or ""))
+            except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {
-                "rule": rule,
+                "api_version": CONFIG["api_version"],
+                "base_url": CONFIG["base_url"],
+                "token_set": not self._need_token(),
+            })
+
+        if path == "/api/preview":
+            # monta a regra e devolve o JSON, sem tocar na API. Alimenta o painel
+            # "JSON que será enviado" da interface — por isso o corpo é traduzido para a
+            # versão de API selecionada: é esse o JSON que sai daqui.
+            try:
+                rule = engine.build_rule(body.get("rule_spec") or {})
+                wire = azion.rule_to_wire(rule, CONFIG["api_version"])
+            except engine.ValidationError as exc:
+                return self._json(400, {"error": str(exc)})
+            except azion.TranslationError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, {
+                "rule": wire,
+                "api_version": CONFIG["api_version"],
                 "description": engine.describe_rule(rule),
                 "required_modules": catalog.required_modules(rule),
             })
@@ -457,15 +541,23 @@ class Handler(BaseHTTPRequestHandler):
             kind = "plan" if path.endswith("plan") else "apply"
             if kind == "apply" and body.get("confirm") != "APLICAR":
                 return self._json(400, {"error": "confirmação ausente"})
+            if body.get("remove") and body.get("update_only"):
+                return self._json(400, {"error": "modo remoção e modo alteração são exclusivos"})
             try:
-                engine.build_rule(body.get("rule_spec") or {})
-            except engine.ValidationError as exc:
+                # valida a regra E a tradução para a versão em uso, antes de abrir o job:
+                # descobrir que o behavior não tem equivalente na v4 no meio de um apply
+                # em 80 firewalls é tarde demais
+                azion.rule_to_wire(
+                    engine.build_rule(body.get("rule_spec") or {}), CONFIG["api_version"]
+                )
+            except (engine.ValidationError, azion.TranslationError) as exc:
                 return self._json(400, {"error": str(exc)})
 
             job = new_job(kind, {
                 "rule_spec": body.get("rule_spec") or {},
                 "target_ids": body.get("target_ids") or [],
                 "remove": bool(body.get("remove")),
+                "update_only": bool(body.get("update_only")),
             })
             threading.Thread(target=run_job, args=(job,), daemon=True).start()
             return self._json(202, {"job_id": job["id"]})
@@ -494,8 +586,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(409, {"error": "há job em execução; aguarde"})
 
         # valida antes de adotar: um token ruim não pode derrubar um que já funciona
-        probe = azion.AzionClient(
-            token=token, base_url=CONFIG["base_url"], verbose=CONFIG["verbose"]
+        probe = azion.make_client(
+            token=token, api_version=CONFIG["api_version"],
+            base_url=CONFIG["base_url"], verbose=CONFIG["verbose"],
         )
         try:
             probe.list_firewalls()
@@ -519,26 +612,35 @@ def main() -> int:
     )
     parser.add_argument("--port", type=int, default=8801)
     parser.add_argument("--host", default="127.0.0.1", help="não exponha em 0.0.0.0")
-    parser.add_argument("--base-url", default=azion.DEFAULT_BASE_URL)
+    parser.add_argument("--api-version", choices=list(azion.API_VERSIONS),
+                        default=azion.DEFAULT_API_VERSION,
+                        help="versão da API da Azion (padrão: v4). Dá para trocar na tela.")
+    parser.add_argument("--base-url", default=None,
+                        help="sobrescreve a base URL da versão escolhida (ex.: o mock). "
+                             "Quando informada, fica fixa mesmo se a versão mudar na tela.")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--open", action="store_true")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
-    CONFIG["base_url"] = args.base_url
+    CONFIG["api_version"] = args.api_version
+    CONFIG["base_url"] = args.base_url or azion.default_base_url(args.api_version)
+    CONFIG["base_url_pinned"] = args.base_url is not None
     CONFIG["concurrency"] = max(1, min(16, args.concurrency))
     CONFIG["verbose"] = args.verbose
 
     token = os.environ.get("AZION_TOKEN")
     if token:
-        set_token(token, base_url=args.base_url)
+        set_token(token, base_url=CONFIG["base_url"], api_version=args.api_version)
         token_line = f"  token: {CONFIG['token_hint']} (via AZION_TOKEN)"
     else:
         token_line = "  token: ausente — informe na tela"
 
     url = f"http://{args.host}:{args.port}/?k={SESSION_KEY}"
     print("\n  Azion Rule Builder — console local")
-    print(f"  API v3: {args.base_url}")
+    print(f"  API {CONFIG['api_version']}: {CONFIG['base_url']}"
+          + ("  (deprecada)" if CONFIG["api_version"] == "v3" else "")
+          + ("  [fixa]" if CONFIG["base_url_pinned"] else ""))
     print(token_line)
     print(f"  histórico: {HISTORY_DIR}")
     print("\n  Abra no navegador:\n")

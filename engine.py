@@ -65,9 +65,16 @@ def build_rule(spec: Dict[str, Any]) -> Dict[str, Any]:
         if not op_spec:
             raise ValidationError(f"operador desconhecido: {operator!r}")
 
+        if idx == 0:
+            conditional = "if"
+        else:
+            conditional = str(cond.get("conditional") or "and")
+            if conditional not in catalog.CONDITIONALS_BY_ID:
+                raise ValidationError(f"conditional desconhecido: {conditional!r}")
+
         item: Dict[str, Any] = {
-            # a primeira condição abre com "if"; as demais encadeiam com "and"
-            "conditional": "if" if idx == 0 else "and",
+            # a primeira condição abre com "if"; as demais encadeiam com "and"/"or"
+            "conditional": conditional,
             "variable": variable,
             "operator": operator,
         }
@@ -108,9 +115,12 @@ def build_rule(spec: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_CONNECTOR_WORD = {"and": "e", "or": "ou"}
+
+
 def describe_rule(rule: Dict[str, Any]) -> str:
     """Descrição legível, para confirmação e para o registro de auditoria."""
-    parts = []
+    text = ""
     for group in rule.get("criteria") or []:
         for cond in group:
             var = catalog.VARIABLES_BY_ID.get(cond.get("variable"), {})
@@ -118,12 +128,16 @@ def describe_rule(rule: Dict[str, Any]) -> str:
             piece = f"{var.get('label', cond.get('variable'))} {op.get('label', cond.get('operator'))}"
             if "argument" in cond:
                 piece += f" \"{cond['argument']}\""
-            parts.append(piece)
+            if text:
+                connector = _CONNECTOR_WORD.get(cond.get("conditional"), "e")
+                text += f" {connector} {piece}"
+            else:
+                text = piece
     behaviors = ", ".join(
         catalog.BEHAVIORS_BY_ID.get(b.get("name"), {}).get("label", str(b.get("name")))
         for b in rule.get("behaviors") or []
     )
-    return f"Se {' e '.join(parts)}, então {behaviors}"
+    return f"Se {text}, então {behaviors}"
 
 
 # --------------------------------------------------------------------------------------
@@ -170,6 +184,7 @@ def plan_for_firewall(
     firewall: Dict[str, Any],
     rule: Dict[str, Any],
     remove: bool = False,
+    update_only: bool = False,
 ) -> Dict[str, Any]:
     """O que aconteceria neste firewall. Somente leitura."""
     result: Dict[str, Any] = {
@@ -211,6 +226,10 @@ def plan_for_firewall(
         return result
 
     if not match:
+        if update_only:
+            result["action"] = "SKIP"
+            result["reason"] = "regra não existe neste firewall — modo alteração não cria regras novas"
+            return result
         result["action"] = "CREATE"
         result["reason"] = "regra ainda não existe neste firewall"
         return result
